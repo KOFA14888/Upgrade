@@ -65,7 +65,29 @@ jobs:
 
       - name: Build debug APK
         working-directory: android
-        run: ./gradlew --no-daemon assembleDebug
+        shell: bash
+        run: |
+          set +e
+          ./gradlew --no-daemon assembleDebug --stacktrace > gradle-build.log 2>&1
+          result=$?
+          cat gradle-build.log
+          if [[ $result -ne 0 ]]; then
+            detail="$(tail -n 22 gradle-build.log | tr '\n' ' ' | cut -c1-4000)"
+            detail="${detail//'%'/'%25'}"
+            detail="${detail//$'\r'/'%0D'}"
+            detail="${detail//$'\n'/'%0A'}"
+            echo "::error title=Gradle assembleDebug failed::$detail"
+          fi
+          exit "$result"
+
+      - name: Upload Gradle failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-failure-log
+          path: android/gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
