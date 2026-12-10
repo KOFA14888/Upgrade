@@ -72,7 +72,10 @@ jobs:
           result=$?
           cat gradle-build.log
           if [[ $result -ne 0 ]]; then
-            detail="$(tail -n 22 gradle-build.log | tr '\n' ' ' | cut -c1-4000)"
+            context="$(grep -A 3 -B 2 -E 'What went wrong:|Execution failed for task|Caused by:|Could not resolve|Could not GET|requires Java' gradle-build.log | tail -n 14 | tr '\n' ' ')"
+            tail="$(tail -n 12 gradle-build.log | tr '\n' ' ')"
+            detail="${context} ${tail}"
+            detail="${detail:0:4000}"
             detail="${detail//'%'/'%25'}"
             detail="${detail//$'\r'/'%0D'}"
             detail="${detail//$'\n'/'%0A'}"
