@@ -20,7 +20,7 @@ The catalog checker currently verifies 1,061 unique skin entries and 135 cases, 
 
 ## Android APK
 
-Requirements: JDK 17, Android SDK (API 35), and Android build-tools installed and available through `ANDROID_HOME`/`local.properties`.
+Requirements: JDK 21, Android SDK (API 35), and Android build-tools installed and available through `ANDROID_HOME`/`local.properties`.
 
 ```bash
 npm ci
