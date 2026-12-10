@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">CS2 Upgrade</string>
+    <string name="title_activity_main">CS2 Upgrade</string>
+    <string name="package_name">com.upgrade.cs2cases</string>
+    <string name="custom_url_scheme">com.upgrade.cs2cases</string>
+</resources>
