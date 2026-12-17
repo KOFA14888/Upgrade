@@ -14,7 +14,7 @@ import threading
 APP_NAME = "PhoneBridge"
 SCREEN_MAX_WIDTH = 900
 SCREEN_MAX_HEIGHT = 720
-REFRESH_MS = 900
+REFRESH_MS = 1200
 DEFAULT_KEYS = [
     "W", "A", "S", "D", "Space", "Enter", "Shift", "Ctrl",
     "Up", "Down", "Left", "Right", "J", "K", "L", "U", "I", "O",
@@ -67,34 +67,59 @@ def save_mappings(path, mappings):
         json.dump({"version": 1, "mappings": mappings}, stream, indent=2, sort_keys=True)
 
 
-def find_adb():
-    """Look for adb on PATH or in a platform-tools folder beside the app."""
-    executable = "adb.exe" if sys.platform == "win32" else "adb"
-    found = shutil.which(executable)
-    if found:
-        return found
+def application_dir():
     if getattr(sys, "frozen", False):
-        root = os.path.dirname(sys.executable)
-    else:
-        root = os.path.dirname(os.path.abspath(__file__))
-    candidates = [os.path.join(root, "platform-tools", executable),
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def find_adb():
+    """Prefer the Win7-compatible ADB shipped beside scrcpy; fall back to PATH."""
+    executable = "adb.exe" if sys.platform == "win32" else "adb"
+    root = application_dir()
+    candidates = [os.path.join(root, "scrcpy", executable),
+                  os.path.join(root, "platform-tools", executable),
                   os.path.join(root, executable)]
     for candidate in candidates:
         if os.path.isfile(candidate):
             return candidate
-    return None
+    return shutil.which(executable)
+
+
+def find_scrcpy():
+    executable = "scrcpy.exe" if sys.platform == "win32" else "scrcpy"
+    candidate = os.path.join(application_dir(), "scrcpy", executable)
+    return candidate if os.path.isfile(candidate) else None
+
+
+def key_from_virtual_key(vk):
+    if 0x41 <= vk <= 0x5A:
+        return chr(vk).lower()
+    if 0x30 <= vk <= 0x39:
+        return chr(vk)
+    special = {
+        0x20: "space", 0x0D: "return", 0xA0: "shift_l", 0xA1: "shift_l",
+        0x10: "shift_l", 0xA2: "control_l", 0xA3: "control_l", 0x11: "control_l",
+        0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+    }
+    return special.get(vk)
 
 
 class PhoneBridgeApp(object):
     def __init__(self, root):
         self.root = root
         self.root.title("PhoneBridge — Android по USB")
-        self.root.minsize(700, 600)
+        self.root.geometry("1080x760")
+        self.root.minsize(900, 600)
         self.adb = find_adb()
         self.config_file = config_path()
         self.mappings = load_mappings(self.config_file)
         self.devices = []
         self.serial = None
+        self.scrcpy_process = None
+        self.scrcpy_log_handle = None
+        self.keyboard_hook = None
+        self._keyboard_callback = None
         self.image = None
         self.source_width = 0
         self.source_height = 0
@@ -118,6 +143,9 @@ class PhoneBridgeApp(object):
                                     values=DEFAULT_KEYS, textvariable=self.selected_key)
         self.key_box.pack(side="left")
         ttk.Button(top, text="Удалить клавишу", command=self.remove_selected).pack(side="left", padx=6)
+        self.mirror_button = ttk.Button(top, text="Запустить scrcpy", command=self.start_mirror)
+        self.mirror_button.pack(side="left", padx=6)
+        ttk.Button(top, text="Остановить", command=self.stop_mirror).pack(side="left", padx=2)
 
         self.canvas = tk.Canvas(root, width=SCREEN_MAX_WIDTH, height=SCREEN_MAX_HEIGHT,
                                 bg="#17191d", highlightthickness=0, cursor="crosshair")
@@ -131,14 +159,156 @@ class PhoneBridgeApp(object):
         bottom = ttk.Frame(root, padding=(10, 5, 10, 10))
         bottom.pack(fill="x")
         ttk.Label(bottom, textvariable=self.status).pack(side="left", fill="x", expand=True)
-        ttk.Label(bottom, text="ЛКМ — поставить точку · ПКМ — убрать ближайшую · клавиша — тап").pack(side="right")
+        ttk.Label(bottom, text="ЛКМ — точка · ПКМ — удалить · в scrcpy зажми ЛКМ и веди для touch-drag").pack(side="right")
 
         if not self.adb:
-            self.status.set("Не найден adb. Установите Android platform-tools и добавьте папку в PATH.")
+            self.status.set("ADB не найден: скачай полный архив PhoneBridge и распакуй папку scrcpy рядом с EXE.")
         else:
             self.refresh_devices()
+        if sys.platform == "win32":
+            self._install_keyboard_hook()
         self.root.after(300, self._refresh_screen)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _install_keyboard_hook(self):
+        """Capture mapped keys only while the scrcpy mirror window is focused."""
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            callback_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int,
+                                               ctypes.c_size_t, ctypes.c_ssize_t)
+            kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+            kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+            user32.GetForegroundWindow.restype = ctypes.c_void_p
+            user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+            user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+            user32.SetWindowsHookExW.argtypes = [ctypes.c_int, callback_type,
+                                                 ctypes.c_void_p, ctypes.c_uint32]
+            user32.SetWindowsHookExW.restype = ctypes.c_void_p
+            user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                              ctypes.c_size_t, ctypes.c_ssize_t]
+            user32.CallNextHookEx.restype = ctypes.c_ssize_t
+            user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+            user32.UnhookWindowsHookEx.restype = ctypes.c_int
+            self._hook_user32 = user32
+            keydown = (0x0100, 0x0104)  # WM_KEYDOWN / WM_SYSKEYDOWN
+            keyup = (0x0101, 0x0105)    # WM_KEYUP / WM_SYSKEYUP
+
+            class KeyboardData(ctypes.Structure):
+                _fields_ = [("vkCode", ctypes.c_uint32), ("scanCode", ctypes.c_uint32),
+                            ("flags", ctypes.c_uint32), ("time", ctypes.c_uint32),
+                            ("dwExtraInfo", ctypes.c_size_t)]
+
+            def callback(n_code, w_param, l_param):
+                try:
+                    if n_code == 0 and self.scrcpy_process is not None and self.scrcpy_process.poll() is None:
+                        hwnd = user32.GetForegroundWindow()
+                        title_length = user32.GetWindowTextLengthW(hwnd)
+                        title = ctypes.create_unicode_buffer(title_length + 1)
+                        user32.GetWindowTextW(hwnd, title, len(title))
+                        if title.value == "PhoneBridge Mirror" and w_param in keydown + keyup:
+                            data = ctypes.cast(l_param, ctypes.POINTER(KeyboardData)).contents
+                            key = key_from_virtual_key(data.vkCode)
+                            if key in self.mappings:
+                                if w_param in keydown:
+                                    if key not in self.pressed:
+                                        self.pressed.add(key)
+                                        point = self.mappings[key]
+                                        if self.serial:
+                                            self.tap_queue.put((self.serial, point["x"], point["y"]))
+                                else:
+                                    self.pressed.discard(key)
+                                return 1
+                except Exception:
+                    pass
+                return user32.CallNextHookEx(self.keyboard_hook, n_code, w_param, l_param)
+
+            self._keyboard_callback = callback_type(callback)
+            self.keyboard_hook = user32.SetWindowsHookExW(
+                13, self._keyboard_callback, kernel32.GetModuleHandleW(None), 0)
+            if not self.keyboard_hook:
+                self.status.set("Windows не включил перехват клавиш; запусти PhoneBridge от имени обычного пользователя.")
+        except Exception as error:
+            self.status.set("Глобальные клавиши недоступны: " + str(error))
+
+    def start_mirror(self):
+        if not self.serial:
+            self.refresh_devices()
+            if not self.serial:
+                return
+        if self.scrcpy_process is not None and self.scrcpy_process.poll() is None:
+            self.status.set("scrcpy уже запущен. Управляй в окне PhoneBridge Mirror.")
+            return
+        scrcpy = find_scrcpy()
+        if not scrcpy:
+            self.status.set("Не найден scrcpy.exe. Используй полный ZIP-релиз и распакуй папку scrcpy рядом с PhoneBridge.exe.")
+            return
+        try:
+            environment = os.environ.copy()
+            environment["ADB"] = self.adb
+            log_path = os.path.join(os.path.dirname(self.config_file), "scrcpy.log")
+            self.scrcpy_log_handle = open(log_path, "wb")
+            self.scrcpy_process = subprocess.Popen(
+                [scrcpy, "-s", self.serial, "--window-title=PhoneBridge Mirror",
+                 "--max-size=1600", "--bit-rate=8M", "--max-fps=60"],
+                cwd=os.path.dirname(scrcpy), env=environment,
+                stdout=self.scrcpy_log_handle, stderr=subprocess.STDOUT)
+            self.status.set("Поток scrcpy запущен · мышь: зажми ЛКМ и веди · назначенные клавиши работают при активном окне зеркала")
+            self.root.after(1000, self._monitor_mirror)
+        except Exception as error:
+            if self.scrcpy_log_handle:
+                try:
+                    self.scrcpy_log_handle.close()
+                except Exception:
+                    pass
+                self.scrcpy_log_handle = None
+            self.status.set("Не удалось запустить scrcpy: " + str(error))
+
+    def _monitor_mirror(self):
+        if self.scrcpy_process is None:
+            return
+        code = self.scrcpy_process.poll()
+        if code is None:
+            self.root.after(1000, self._monitor_mirror)
+        else:
+            detail = ""
+            if self.scrcpy_log_handle:
+                try:
+                    self.scrcpy_log_handle.flush()
+                    self.scrcpy_log_handle.seek(0)
+                    lines = self.scrcpy_log_handle.read().decode("utf-8", "replace").splitlines()
+                    if code and lines:
+                        detail = " · " + " | ".join(lines[-2:])[:220]
+                except Exception:
+                    pass
+                try:
+                    self.scrcpy_log_handle.close()
+                except Exception:
+                    pass
+                self.scrcpy_log_handle = None
+            self.status.set("Окно scrcpy закрыто" + (" · код " + str(code) if code else "") + detail)
+            self.scrcpy_process = None
+
+    def stop_mirror(self):
+        process = self.scrcpy_process
+        self.scrcpy_process = None
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=3)
+            except Exception:
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+            self.status.set("Зеркало остановлено")
+        if self.scrcpy_log_handle:
+            try:
+                self.scrcpy_log_handle.close()
+            except Exception:
+                pass
+            self.scrcpy_log_handle = None
 
     def _run_adb(self, args, timeout=8):
         if not self.adb:
@@ -175,11 +345,13 @@ class PhoneBridgeApp(object):
                 self.status.set("Телефон найден, но не авторизован: разблокируйте его и подтвердите RSA-диалог USB debugging")
             else:
                 self.serial = None
-                self.status.set("Телефон не найден. Подключите USB-кабель с передачей данных и включите USB debugging.")
+                self.status.set("Телефон не виден: проверь кабель с передачей данных и USB debugging; если не помогло — поставь ADB-драйвер производителя телефона.")
         except Exception as error:
             self.status.set("Ошибка ADB: " + str(error))
 
     def _device_selected(self, _event=None):
+        if self.scrcpy_process is not None:
+            self.stop_mirror()
         index = self.device_box.current()
         self.serial = self.devices[index] if 0 <= index < len(self.devices) else None
         self.status.set("Выбран телефон: " + (self.serial or "нет"))
@@ -200,7 +372,8 @@ class PhoneBridgeApp(object):
                 self._draw()
             except Exception as error:
                 self.status.set("Не удалось получить экран: " + str(error)[:150])
-        self.root.after(REFRESH_MS, self._refresh_screen)
+        interval = 2200 if self.scrcpy_process is not None and self.scrcpy_process.poll() is None else REFRESH_MS
+        self.root.after(interval, self._refresh_screen)
 
     def _draw(self):
         self.canvas.delete("all")
@@ -299,6 +472,13 @@ class PhoneBridgeApp(object):
             messagebox.showerror(APP_NAME, "Не удалось сохранить раскладку:\n" + str(error))
 
     def close(self):
+        self.stop_mirror()
+        if self.keyboard_hook and hasattr(self, "_hook_user32"):
+            try:
+                self._hook_user32.UnhookWindowsHookEx(self.keyboard_hook)
+            except Exception:
+                pass
+            self.keyboard_hook = None
         self.tap_queue.put(None)
         self.root.destroy()
 

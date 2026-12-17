@@ -24,12 +24,31 @@ jobs:
           architecture: ${{ matrix.arch }}
       - name: Install build tool
         run: python -m pip install "pip<25" "pyinstaller==5.13.2"
-      - name: Build standalone executable
-        run: python -m PyInstaller --clean --noconfirm --onefile --noconsole --name PhoneBridge-${{ matrix.arch }} phonebridge.py
+      - name: Build PhoneBridge and bundle official scrcpy for Windows 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m PyInstaller --clean --noconfirm --onefile --noconsole --name PhoneBridge phonebridge.py
+          $arch = "${{ matrix.arch }}"
+          $assetArch = if ($arch -eq "x86") { "win32" } else { "win64" }
+          $url = "https://github.com/Genymobile/scrcpy/releases/download/v1.24/scrcpy-$assetArch-v1.24.zip"
+          $archive = Join-Path $env:RUNNER_TEMP "scrcpy.zip"
+          $extract = Join-Path $env:RUNNER_TEMP "scrcpy-extracted"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $extract -Force
+          $scrcpy = Get-ChildItem -Path $extract -Filter scrcpy.exe -Recurse | Select-Object -First 1
+          if (-not $scrcpy) { throw "Official scrcpy archive did not contain scrcpy.exe" }
+          $package = Join-Path $env:GITHUB_WORKSPACE "package"
+          New-Item -ItemType Directory -Force -Path (Join-Path $package "scrcpy") | Out-Null
+          Copy-Item (Join-Path $scrcpy.DirectoryName "*") (Join-Path $package "scrcpy") -Recurse -Force
+          if (-not (Test-Path (Join-Path $package "scrcpy\adb.exe"))) { throw "Official scrcpy archive did not contain adb.exe" }
+          Copy-Item "dist\PhoneBridge.exe" (Join-Path $package "PhoneBridge.exe")
+          Copy-Item "THIRD-PARTY-NOTICES.txt" (Join-Path $package "THIRD-PARTY-NOTICES.txt")
+          Compress-Archive -Path (Join-Path $package "*") -DestinationPath "dist\PhoneBridge-win-$arch.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: PhoneBridge-${{ matrix.arch }}
-          path: dist/PhoneBridge-${{ matrix.arch }}.exe
+          path: dist/PhoneBridge-win-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   release:
@@ -41,10 +60,10 @@ jobs:
         with:
           path: release_assets
           merge-multiple: true
-      - name: Publish Windows binaries
+      - name: Publish Windows bundles
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           ls -lah release_assets
-          gh release create "$GITHUB_REF_NAME" release_assets/*.exe --title "PhoneBridge $GITHUB_REF_NAME" --notes "Windows 7 SP1 compatible x86 and x64 builds. See the repository README for setup and limitations."
+          gh release create "$GITHUB_REF_NAME" release_assets/*.zip --title "PhoneBridge $GITHUB_REF_NAME" --notes "Windows 7 SP1 x86 and x64 portable bundles. Includes ADB and scrcpy v1.24. See README for setup and USB driver notes."

@@ -1,0 +1,9 @@
+PhoneBridge bundles the official scrcpy v1.24 Windows release from Genymobile:
+https://github.com/Genymobile/scrcpy/releases/tag/v1.24
+
+scrcpy is distributed under the Apache License, Version 2.0. Its bundled
+Windows archive is included unmodified in the `scrcpy` directory. This bundle
+also contains the ADB executable from that official scrcpy release.
+
+The PhoneBridge source code is maintained in this repository. PhoneBridge is
+not affiliated with or endorsed by Genymobile.

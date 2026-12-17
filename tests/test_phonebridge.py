@@ -19,6 +19,14 @@ class KeyNormalizationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             phonebridge.normalize_key("  ")
 
+    def test_global_hook_virtual_keys_match_mapped_keysyms(self):
+        self.assertEqual(phonebridge.key_from_virtual_key(0x57), "w")
+        self.assertEqual(phonebridge.key_from_virtual_key(0x20), "space")
+        self.assertEqual(phonebridge.key_from_virtual_key(0x0D), "return")
+        self.assertEqual(phonebridge.key_from_virtual_key(0xA1), "shift_l")
+        self.assertEqual(phonebridge.key_from_virtual_key(0x25), "left")
+        self.assertIsNone(phonebridge.key_from_virtual_key(0x70))
+
 
 class MappingPersistenceTests(unittest.TestCase):
     def test_round_trip(self):
