@@ -1,9 +1,12 @@
 PhoneBridge bundles the official scrcpy v1.24 Windows release from Genymobile:
 https://github.com/Genymobile/scrcpy/releases/tag/v1.24
 
-scrcpy is distributed under the Apache License, Version 2.0. Its bundled
-Windows archive is included unmodified in the `scrcpy` directory. This bundle
-also contains the ADB executable from that official scrcpy release.
+scrcpy is distributed under the Apache License, Version 2.0. The scrcpy
+program, server, and supporting files are from the official Genymobile archive.
+The ADB executable and its Windows DLLs are replaced with files from Google's
+official Android SDK Platform-Tools 34.0.4 package, selected for legacy
+Windows compatibility:
+https://dl.google.com/android/repository/platform-tools_r34.0.4-windows.zip
 
 The PhoneBridge source code is maintained in this repository. PhoneBridge is
-not affiliated with or endorsed by Genymobile.
+not affiliated with or endorsed by Genymobile or Google.

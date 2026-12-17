@@ -36,12 +36,23 @@ jobs:
           $extract = Join-Path $env:RUNNER_TEMP "scrcpy-extracted"
           Invoke-WebRequest -Uri $url -OutFile $archive
           Expand-Archive -Path $archive -DestinationPath $extract -Force
+          # Platform-tools 34.0.5+ is known to crash on Windows 7; pin the last
+          # Windows-7-compatible ADB release and replace the newer bundled copy.
+          $adbArchive = Join-Path $env:RUNNER_TEMP "platform-tools.zip"
+          $adbExtract = Join-Path $env:RUNNER_TEMP "platform-tools-extracted"
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools_r34.0.4-windows.zip" -OutFile $adbArchive
+          Expand-Archive -Path $adbArchive -DestinationPath $adbExtract -Force
+          $platformTools = Join-Path $adbExtract "platform-tools"
           $scrcpy = Get-ChildItem -Path $extract -Filter scrcpy.exe -Recurse | Select-Object -First 1
           if (-not $scrcpy) { throw "Official scrcpy archive did not contain scrcpy.exe" }
           $package = Join-Path $env:GITHUB_WORKSPACE "package"
           New-Item -ItemType Directory -Force -Path (Join-Path $package "scrcpy") | Out-Null
           Copy-Item (Join-Path $scrcpy.DirectoryName "*") (Join-Path $package "scrcpy") -Recurse -Force
-          if (-not (Test-Path (Join-Path $package "scrcpy\adb.exe"))) { throw "Official scrcpy archive did not contain adb.exe" }
+          foreach ($name in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
+            $source = Join-Path $platformTools $name
+            if (-not (Test-Path $source)) { throw "Platform-tools 34.0.4 is missing $name" }
+            Copy-Item $source (Join-Path $package "scrcpy") -Force
+          }
           Copy-Item "dist\PhoneBridge.exe" (Join-Path $package "PhoneBridge.exe")
           Copy-Item "THIRD-PARTY-NOTICES.txt" (Join-Path $package "THIRD-PARTY-NOTICES.txt")
           Compress-Archive -Path (Join-Path $package "*") -DestinationPath "dist\PhoneBridge-win-$arch.zip" -Force
@@ -66,4 +77,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           ls -lah release_assets
-          gh release create "$GITHUB_REF_NAME" release_assets/*.zip --title "PhoneBridge $GITHUB_REF_NAME" --notes "Windows 7 SP1 x86 and x64 portable bundles. Includes ADB and scrcpy v1.24. See README for setup and USB driver notes."
+          gh release create "$GITHUB_REF_NAME" release_assets/*.zip --title "PhoneBridge $GITHUB_REF_NAME" --notes "Windows 7 SP1 x86 and x64 portable bundles. Includes ADB 34.0.4 and scrcpy v1.24. See README for setup and USB driver notes."

@@ -73,6 +73,10 @@ def application_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def subprocess_no_console():
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
+
 def find_adb():
     """Prefer the Win7-compatible ADB shipped beside scrcpy; fall back to PATH."""
     executable = "adb.exe" if sys.platform == "win32" else "adb"
@@ -159,6 +163,7 @@ class PhoneBridgeApp(object):
         bottom = ttk.Frame(root, padding=(10, 5, 10, 10))
         bottom.pack(fill="x")
         ttk.Label(bottom, textvariable=self.status).pack(side="left", fill="x", expand=True)
+        ttk.Button(bottom, text="Диагностика ADB", command=self.diagnose_adb).pack(side="right", padx=(8, 0))
         ttk.Label(bottom, text="ЛКМ — точка · ПКМ — удалить · в scrcpy зажми ЛКМ и веди для touch-drag").pack(side="right")
 
         if not self.adb:
@@ -317,7 +322,45 @@ class PhoneBridgeApp(object):
         if self.serial:
             command.extend(["-s", self.serial])
         command.extend(args)
-        return subprocess.check_output(command, stderr=subprocess.STDOUT, timeout=timeout)
+        return subprocess.check_output(command, stderr=subprocess.STDOUT, timeout=timeout,
+                                       creationflags=subprocess_no_console())
+
+    def diagnose_adb(self):
+        """Run explicit ADB checks and save all output instead of hiding crashes."""
+        report = ["PhoneBridge ADB diagnostic", "ADB path: " + str(self.adb), ""]
+        if not self.adb:
+            report.append("ERROR: adb.exe was not found. Use the full ZIP release and keep its scrcpy folder beside PhoneBridge.exe.")
+        else:
+            creationflags = subprocess_no_console()
+            for args in (["version"], ["start-server"], ["devices", "-l"]):
+                report.append("$ adb " + " ".join(args))
+                try:
+                    result = subprocess.run([self.adb] + list(args), stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, timeout=12,
+                                            creationflags=creationflags)
+                    output = result.stdout.decode("utf-8", "replace").strip()
+                    report.append("exit code: " + str(result.returncode))
+                    report.append(output if output else "(no output)")
+                except subprocess.TimeoutExpired as error:
+                    output = error.output or b""
+                    if not isinstance(output, str):
+                        output = output.decode("utf-8", "replace")
+                    report.append("TIMEOUT after 12 seconds")
+                    if output:
+                        report.append(output.strip())
+                except Exception as error:
+                    report.append(type(error).__name__ + ": " + str(error))
+                report.append("")
+        text = "\n".join(report)
+        log_path = os.path.join(os.path.dirname(self.config_file), "adb-diagnostic.txt")
+        try:
+            with open(log_path, "w") as stream:
+                stream.write(text)
+        except Exception:
+            log_path = "(не удалось сохранить файл диагностики)"
+        self.status.set("Диагностика ADB записана: " + log_path)
+        messagebox.showinfo("Диагностика ADB", text[:3500] + "\n\nПолный отчёт: " + log_path,
+                            parent=self.root)
 
     def refresh_devices(self):
         if not self.adb:
@@ -325,7 +368,7 @@ class PhoneBridgeApp(object):
             return
         try:
             output = subprocess.check_output([self.adb, "devices"], stderr=subprocess.STDOUT,
-                                             timeout=8).decode("utf-8", "replace")
+                                             timeout=8, creationflags=subprocess_no_console()).decode("utf-8", "replace")
             self.devices = []
             unavailable = []
             for line in output.splitlines()[1:]:
@@ -347,7 +390,11 @@ class PhoneBridgeApp(object):
                 self.serial = None
                 self.status.set("Телефон не виден: проверь кабель с передачей данных и USB debugging; если не помогло — поставь ADB-драйвер производителя телефона.")
         except Exception as error:
-            self.status.set("Ошибка ADB: " + str(error))
+            detail = getattr(error, "output", b"") or b""
+            if not isinstance(detail, str):
+                detail = detail.decode("utf-8", "replace")
+            detail = detail.strip() or str(error)
+            self.status.set("ADB не запустился: " + detail[:160] + " · нажми «Диагностика ADB» для полного отчёта")
 
     def _device_selected(self, _event=None):
         if self.scrcpy_process is not None:
@@ -460,7 +507,8 @@ class PhoneBridgeApp(object):
             serial, x, y = item
             try:
                 subprocess.call([self.adb, "-s", serial, "shell", "input", "tap", str(x), str(y)],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=subprocess_no_console())
             except Exception:
                 pass
             self.tap_queue.task_done()
